@@ -1219,3 +1219,96 @@ async def test_archive_manager_create_multiple_passages_in_archive(server: SyncS
     for passage in passages:
         await server.passage_manager.delete_agent_passage_by_id_async(passage.id, actor=default_user)
     await server.archive_manager.delete_archive_async(archive.id, actor=default_user)
+
+
+@pytest.mark.asyncio
+async def test_archive_manager_syncs_embedding_config_on_agent_config_change(server: SyncServer, default_user):
+    """Test that get_or_create_default_archive_for_agent_async syncs the archive's embedding config
+    when the agent's embedding model is changed after the archive was created.
+
+    Regression test for https://github.com/letta-ai/letta/issues/3210
+    """
+    # Create an agent with OpenAI embedding config
+    openai_config = EmbeddingConfig.default_config(provider="openai")
+    agent = await server.agent_manager.create_agent_async(
+        agent_create=CreateAgent(
+            name="test_agent_embedding_sync",
+            agent_type="memgpt_v2_agent",
+            memory_blocks=[],
+            llm_config=LLMConfig.default_config("gpt-4o-mini"),
+            embedding_config=openai_config,
+            include_base_tools=False,
+        ),
+        actor=default_user,
+    )
+
+    # Create the default archive — it should inherit the OpenAI config
+    archive = await server.archive_manager.get_or_create_default_archive_for_agent_async(
+        agent_state=agent,
+        actor=default_user,
+    )
+    assert archive.embedding_config is not None
+    assert archive.embedding_config.embedding_endpoint_type == openai_config.embedding_endpoint_type
+
+    # Now change the agent's embedding config to Gemini
+    gemini_config = EmbeddingConfig(
+        embedding_endpoint_type="google_ai",
+        embedding_model="gemini-embedding-001",
+        embedding_dim=768,
+        embedding_chunk_size=300,
+    )
+    updated_agent = await server.agent_manager.update_agent_async(
+        agent_id=agent.id,
+        agent_update={"embedding_config": gemini_config},
+        actor=default_user,
+    )
+
+    # Call get_or_create_default_archive_for_agent_async again — it should sync the archive's config
+    synced_archive = await server.archive_manager.get_or_create_default_archive_for_agent_async(
+        agent_state=updated_agent,
+        actor=default_user,
+    )
+
+    # The archive's embedding config should now match the agent's Gemini config
+    assert synced_archive.embedding_config is not None
+    assert synced_archive.embedding_config.embedding_endpoint_type == gemini_config.embedding_endpoint_type
+    assert synced_archive.embedding_config.embedding_model == gemini_config.embedding_model
+    assert synced_archive.embedding_config.embedding_dim == gemini_config.embedding_dim
+
+    # Cleanup
+    await server.archive_manager.delete_archive_async(synced_archive.id, actor=default_user)
+    await server.agent_manager.delete_agent_async(agent.id, actor=default_user)
+
+
+@pytest.mark.asyncio
+async def test_archive_manager_update_embedding_config_async(server: SyncServer, default_user):
+    """Test the update_archive_embedding_config_async method."""
+    # Create an archive with OpenAI config
+    openai_config = EmbeddingConfig.default_config(provider="openai")
+    archive = await server.archive_manager.create_archive_async(
+        name="test_update_embedding_config",
+        description="Archive for testing embedding config updates",
+        embedding_config=openai_config,
+        actor=default_user,
+    )
+    assert archive.embedding_config.embedding_endpoint_type == openai_config.embedding_endpoint_type
+
+    # Update to a different config
+    gemini_config = EmbeddingConfig(
+        embedding_endpoint_type="google_ai",
+        embedding_model="gemini-embedding-001",
+        embedding_dim=768,
+        embedding_chunk_size=300,
+    )
+    updated = await server.archive_manager.update_archive_embedding_config_async(
+        archive_id=archive.id,
+        embedding_config=gemini_config,
+        actor=default_user,
+    )
+
+    assert updated.embedding_config.embedding_endpoint_type == gemini_config.embedding_endpoint_type
+    assert updated.embedding_config.embedding_model == gemini_config.embedding_model
+    assert updated.embedding_config.embedding_dim == gemini_config.embedding_dim
+
+    # Cleanup
+    await server.archive_manager.delete_archive_async(archive.id, actor=default_user)
