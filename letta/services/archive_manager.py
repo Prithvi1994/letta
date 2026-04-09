@@ -98,6 +98,31 @@ class ArchiveManager:
             return archive.to_pydantic()
 
     @enforce_types
+    @raise_on_invalid_id(param_name="archive_id", expected_prefix=PrimitiveType.ARCHIVE)
+    @trace_method
+    async def update_archive_embedding_config_async(
+        self,
+        archive_id: str,
+        embedding_config: EmbeddingConfig,
+        actor: PydanticUser = None,
+    ) -> PydanticArchive:
+        """Update the archive's embedding configuration.
+
+        This is used to sync the archive's embedding config when the agent's
+        embedding model is changed after the archive was created.
+        """
+        async with db_registry.async_session() as session:
+            archive = await ArchiveModel.read_async(
+                db_session=session,
+                identifier=archive_id,
+                actor=actor,
+                check_is_deleted=True,
+            )
+            archive.embedding_config = embedding_config
+            await archive.update_async(session, actor=actor)
+            return archive.to_pydantic()
+
+    @enforce_types
     @raise_on_invalid_id(param_name="agent_id", expected_prefix=PrimitiveType.AGENT)
     @trace_method
     async def list_archives_async(
@@ -526,6 +551,17 @@ class ArchiveManager:
                 archive_id=archive_ids[0],
                 actor=actor,
             )
+            # Sync the archive's embedding config if the agent's config has changed since creation
+            if agent_state.embedding_config and archive.embedding_config != agent_state.embedding_config:
+                logger.info(
+                    f"Updating archive {archive.id} embedding config from {archive.embedding_config} "
+                    f"to match agent {agent_state.id} current config {agent_state.embedding_config}"
+                )
+                archive = await self.update_archive_embedding_config_async(
+                    archive_id=archive.id,
+                    embedding_config=agent_state.embedding_config,
+                    actor=actor,
+                )
             return archive
 
         # Create a default archive for this agent (embedding_config is optional)
